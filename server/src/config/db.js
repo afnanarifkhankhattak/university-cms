@@ -1,12 +1,39 @@
 import mongoose from 'mongoose';
 import { env } from './env.js';
 
+const globalForMongoose = globalThis;
+
+if (!globalForMongoose.__cmsMongooseCache) {
+  globalForMongoose.__cmsMongooseCache = { conn: null, promise: null };
+}
+
 export const connectDB = async () => {
+  const cache = globalForMongoose.__cmsMongooseCache;
+
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (cache.conn) {
+    return cache.conn;
+  }
+
+  if (!cache.promise) {
+    cache.promise = mongoose.connect(env.mongoUri).then((m) => m.connection);
+  }
+
   try {
-    const conn = await mongoose.connect(env.mongoUri);
-    console.log(`MongoDB Atlas connected: ${conn.connection.host} (DB: ${conn.connection.name})`);
+    cache.conn = await cache.promise;
+    console.log(
+      `MongoDB Atlas connected: ${cache.conn.host} (DB: ${cache.conn.name})`
+    );
+    return cache.conn;
   } catch (error) {
+    cache.promise = null;
     console.error('MongoDB Atlas connection failed:', error.message);
-    process.exit(1);
+    if (process.env.VERCEL !== '1') {
+      process.exit(1);
+    }
+    throw error;
   }
 };

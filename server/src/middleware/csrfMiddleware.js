@@ -1,46 +1,26 @@
 import crypto from 'crypto';
+import { CSRF_COOKIE_NAME, getCsrfCookieOptions } from '../utils/tokenUtils.js';
 
-const CSRF_COOKIE_NAME = 'csrfToken';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-export const getCsrfCookieOptions = () => {
-  const isProduction = process.env.NODE_ENV === 'production';
-  return {
-    httpOnly: false,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/',
-    maxAge: 24 * 60 * 60 * 1000,
-  };
-};
-
-export const createCsrfToken = () => crypto.randomBytes(32).toString('hex');
-
-export const setCsrfTokenCookie = (req, res) => {
-  const token = req.cookies?.[CSRF_COOKIE_NAME] || createCsrfToken();
-  res.cookie(CSRF_COOKIE_NAME, token, getCsrfCookieOptions());
-  return token;
-};
-
 export const issueCsrfToken = (req, res) => {
-  const csrfToken = setCsrfTokenCookie(req, res);
+  const csrfToken =
+    req.cookies?.[CSRF_COOKIE_NAME] || crypto.randomBytes(32).toString('hex');
+  res.cookie(CSRF_COOKIE_NAME, csrfToken, getCsrfCookieOptions());
+
   return res.status(200).json({
     success: true,
-    message: 'CSRF token issued',
+    message: 'CSRF token issued.',
     data: { csrfToken },
     csrfToken,
   });
 };
 
-export const getCsrfTokenController = issueCsrfToken;
-
 export const verifyCsrfToken = (req, res, next) => {
-  const method = req.method.toUpperCase();
-  if (!MUTATING_METHODS.has(method)) {
+  if (!MUTATING_METHODS.has(req.method.toUpperCase())) {
     return next();
   }
 
-  // Allow authenticated requests carrying an explicit Bearer token in Authorization header
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ') && authHeader.slice(7).trim().length > 0) {
     return next();
@@ -74,7 +54,5 @@ export const verifyCsrfToken = (req, res, next) => {
 
   return next();
 };
-
-export const csrfProtection = verifyCsrfToken;
 
 export default verifyCsrfToken;

@@ -34,13 +34,13 @@ export const issueCsrfToken = (req, res) => {
 
 export const getCsrfTokenController = issueCsrfToken;
 
-export const csrfProtection = (req, res, next) => {
+export const verifyCsrfToken = (req, res, next) => {
   const method = req.method.toUpperCase();
   if (!MUTATING_METHODS.has(method)) {
     return next();
   }
 
-  // Allow authenticated requests sending an explicit Bearer token in Authorization header
+  // Allow authenticated requests carrying an explicit Bearer token in Authorization header
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ') && authHeader.slice(7).trim().length > 0) {
     return next();
@@ -75,4 +75,6 @@ export const csrfProtection = (req, res, next) => {
   return next();
 };
 
-export default csrfProtection;
+export const csrfProtection = verifyCsrfToken;
+
+export default verifyCsrfToken;

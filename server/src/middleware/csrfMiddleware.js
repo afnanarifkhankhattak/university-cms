@@ -22,15 +22,17 @@ export const setCsrfTokenCookie = (req, res) => {
   return token;
 };
 
-export const getCsrfTokenController = (req, res) => {
+export const issueCsrfToken = (req, res) => {
   const csrfToken = setCsrfTokenCookie(req, res);
   return res.status(200).json({
     success: true,
-    message: 'CSRF token generated',
+    message: 'CSRF token issued',
     data: { csrfToken },
     csrfToken,
   });
 };
+
+export const getCsrfTokenController = issueCsrfToken;
 
 export const csrfProtection = (req, res, next) => {
   const method = req.method.toUpperCase();

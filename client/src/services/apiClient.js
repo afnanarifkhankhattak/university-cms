@@ -4,13 +4,15 @@ const rawBaseUrl =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
 const baseURL = rawBaseUrl.replace(/\/+$/, '');
 
-const apiClient = axios.create({
+export const apiClient = axios.create({
   baseURL,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
 });
+
+export const api = apiClient;
 
 let csrfPromise = null;
 

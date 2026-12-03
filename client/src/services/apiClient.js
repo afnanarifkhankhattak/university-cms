@@ -1,36 +1,110 @@
 import axios from 'axios';
 
-const MUTATING_METHODS = new Set(['post', 'put', 'patch', 'delete']);
+const rawBaseUrl =
+  import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
+const baseURL = rawBaseUrl.replace(/\/+$/, '');
 
-const getCookieValue = (name) => {
-  if (typeof document === 'undefined') return null;
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
-  return match ? decodeURIComponent(match[1]) : null;
-};
-
-export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1',
+const apiClient = axios.create({
+  baseURL,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 15000,
 });
 
-apiClient.interceptors.request.use(async (config) => {
-  const method = (config.method || 'get').toLowerCase();
-  if (MUTATING_METHODS.has(method) && !config.url?.endsWith('/auth/login')) {
-    let csrfToken = getCookieValue('cms_csrf_token');
-    if (!csrfToken) {
-      await axios.get(`${apiClient.defaults.baseURL}/auth/csrf-token`, {
-        withCredentials: true,
+let csrfPromise = null;
+
+export async function fetchCsrfToken() {
+  const cached = localStorage.getItem('csrfToken');
+  if (cached) return cached;
+
+  if (!csrfPromise) {
+    csrfPromise = apiClient
+      .get('/auth/csrf-token')
+      .then((res) => {
+        const token =
+          res.data?.data?.csrfToken ||
+          res.data?.csrfToken ||
+          res.headers?.['x-csrf-token'] ||
+          '';
+        if (token) {
+          localStorage.setItem('csrfToken', token);
+        }
+        return token;
+      })
+      .catch(() => '')
+      .finally(() => {
+        csrfPromise = null;
       });
-      csrfToken = getCookieValue('cms_csrf_token');
+  }
+
+  return csrfPromise;
+}
+
+apiClient.interceptors.request.use(async (config) => {
+  config.headers = config.headers || {};
+
+  const authToken =
+    localStorage.getItem('authToken') ||
+    localStorage.getItem('accessToken') ||
+    localStorage.getItem('token');
+
+  if (authToken && !config.headers.Authorization) {
+    config.headers.Authorization = `Bearer ${authToken}`;
+  }
+
+  const method = (config.method || 'GET').toUpperCase();
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    let csrfToken = localStorage.getItem('csrfToken');
+    if (!csrfToken && !config.url?.includes('/auth/csrf-token')) {
+      csrfToken = await fetchCsrfToken();
     }
     if (csrfToken) {
       config.headers['X-CSRF-Token'] = csrfToken;
     }
   }
+
   return config;
 });
+
+apiClient.interceptors.response.use(
+  (response) => {
+    const csrfToken =
+      response.data?.data?.csrfToken ||
+      response.data?.csrfToken ||
+      response.headers?.['x-csrf-token'];
+    if (csrfToken) {
+      localStorage.setItem('csrfToken', csrfToken);
+    }
+
+    const accessToken =
+      response.data?.data?.token ||
+      response.data?.data?.accessToken ||
+      response.data?.token;
+    if (accessToken) {
+      localStorage.setItem('authToken', accessToken);
+    }
+
+    return response;
+  },
+  async (error) => {
+    const originalRequest = error.config;
+    const msg = String(error.response?.data?.message || '').toLowerCase();
+    const isCsrfError = error.response?.status === 403 && msg.includes('csrf');
+
+    if (isCsrfError && originalRequest && !originalRequest._csrfRetried) {
+      originalRequest._csrfRetried = true;
+      localStorage.removeItem('csrfToken');
+      const freshToken = await fetchCsrfToken();
+      if (freshToken) {
+        originalRequest.headers = originalRequest.headers || {};
+        originalRequest.headers['X-CSRF-Token'] = freshToken;
+        return apiClient(originalRequest);
+      }
+    }
+
+    return Promise.reject(error);
+  }
+);
+
+export default apiClient;

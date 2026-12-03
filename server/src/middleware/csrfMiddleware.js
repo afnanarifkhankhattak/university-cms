@@ -1,37 +1,76 @@
 import crypto from 'crypto';
-import { ApiError } from '../utils/ApiError.js';
-import { CSRF_COOKIE_NAME, getCsrfCookieOptions } from '../utils/tokenUtils.js';
 
+const CSRF_COOKIE_NAME = 'csrfToken';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-export const issueCsrfToken = (req, res) => {
-  const token = crypto.randomBytes(32).toString('hex');
+export const getCsrfCookieOptions = () => {
+  const isProduction = process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: false,
+    secure: isProduction,
+    sameSite: isProduction ? 'none' : 'lax',
+    path: '/',
+    maxAge: 24 * 60 * 60 * 1000,
+  };
+};
+
+export const createCsrfToken = () => crypto.randomBytes(32).toString('hex');
+
+export const setCsrfTokenCookie = (req, res) => {
+  const token = req.cookies?.[CSRF_COOKIE_NAME] || createCsrfToken();
   res.cookie(CSRF_COOKIE_NAME, token, getCsrfCookieOptions());
-  res.status(200).json({
+  return token;
+};
+
+export const getCsrfTokenController = (req, res) => {
+  const csrfToken = setCsrfTokenCookie(req, res);
+  return res.status(200).json({
     success: true,
-    message: 'CSRF token issued.',
-    data: { csrfToken: token },
+    message: 'CSRF token generated',
+    data: { csrfToken },
+    csrfToken,
   });
 };
 
-export const verifyCsrfToken = (req, res, next) => {
-  if (!MUTATING_METHODS.has(req.method)) {
+export const csrfProtection = (req, res, next) => {
+  const method = req.method.toUpperCase();
+  if (!MUTATING_METHODS.has(method)) {
     return next();
   }
 
-  // Allow login endpoint so initial sign-in can establish cookie + CSRF token
-  if (req.originalUrl.endsWith('/auth/login')) {
+  // Allow authenticated requests sending an explicit Bearer token in Authorization header
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ') && authHeader.slice(7).trim().length > 0) {
     return next();
   }
 
+  const headerToken =
+    req.headers['x-csrf-token'] ||
+    req.headers['xsrf-token'] ||
+    req.headers['x-xsrf-token'];
   const cookieToken = req.cookies?.[CSRF_COOKIE_NAME];
-  const headerToken = req.headers['x-csrf-token'];
 
-  if (!cookieToken || !headerToken || cookieToken !== headerToken) {
-    return next(
-      new ApiError(403, 'Invalid or missing CSRF token.', 'INVALID_CSRF_TOKEN')
-    );
+  if (!headerToken) {
+    return res.status(403).json({
+      success: false,
+      message: 'Invalid or missing CSRF token.',
+      code: 'CSRF_TOKEN_INVALID',
+    });
+  }
+
+  if (cookieToken) {
+    const a = Buffer.from(String(headerToken));
+    const b = Buffer.from(String(cookieToken));
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Invalid or missing CSRF token.',
+        code: 'CSRF_TOKEN_INVALID',
+      });
+    }
   }
 
   return next();
 };
+
+export default csrfProtection;

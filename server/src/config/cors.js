@@ -1,12 +1,33 @@
 import { env } from './env.js';
 
+const normalizeOrigin = (url = '') => url.trim().replace(/\/+$/, '');
+
 export const corsOptions = {
   origin: (origin, callback) => {
-    // Allow requests with no origin (e.g., PowerShell Invoke-RestMethod or server health checks)
+    // Allow non-browser requests (health checks, curl, PowerShell)
     if (!origin) return callback(null, true);
 
-    const allowedOrigins = env.clientUrl.split(',').map((url) => url.trim());
-    if (allowedOrigins.includes(origin)) {
+    const normalizedOrigin = normalizeOrigin(origin);
+    const configuredOrigins = (env.clientUrl || '')
+      .split(',')
+      .map(normalizeOrigin)
+      .filter(Boolean);
+
+    const defaultOrigins = [
+      'https://university-cms-g9sj.vercel.app',
+      'https://university-cms-ci5m.vercel.app',
+      'http://localhost:5173',
+      'http://localhost:3000',
+    ];
+
+    const allowedOrigins = new Set([...configuredOrigins, ...defaultOrigins]);
+
+    if (allowedOrigins.has(normalizedOrigin)) {
+      return callback(null, true);
+    }
+
+    // Allow Vercel deployment URLs (*.vercel.app) over HTTPS
+    if (/^https:\/\/[a-z0-9-]+(-[a-z0-9-]+)*\.vercel\.app$/i.test(normalizedOrigin)) {
       return callback(null, true);
     }
 

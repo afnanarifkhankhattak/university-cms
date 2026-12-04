@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Building2, ClipboardList } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { Card } from '../../components/ui/Card';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { Button } from '../../components/ui/Button';
 import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { ErrorState } from '../../components/ui/ErrorState';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -16,6 +21,7 @@ import { hostelService } from '../../services/hostelService';
 import { formatDate } from '../../utils/formatters';
 
 export function HostelAdminDashboardPage() {
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -41,21 +47,43 @@ export function HostelAdminDashboardPage() {
   if (error) return <ErrorState message={error} onRetry={loadDashboard} />;
 
   const m = data?.metrics || {};
-  const chartData = data?.hostelOccupancyChart || [];
+  const chartData = (data?.hostelOccupancyChart || []).map((item) => ({
+    ...item,
+    displayName: item.fullName ? `${item.name} — ${item.fullName}` : item.name,
+  }));
   const activities = data?.recentActivities || [];
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
-          Hostel Administration Dashboard
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Real-time bed capacity, applications, and complaints from MongoDB Atlas.
-        </p>
-      </div>
+      <PageHeader
+        title="Hostel Administration Dashboard"
+        subtitle="Real-time bed capacity, room applications, and maintenance overview."
+        breadcrumbs={['Hostel Admin', 'Dashboard']}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate('/hostel-admin/operations')}
+            >
+              <Building2 className="h-4 w-4" aria-hidden="true" />
+              <span>Rooms &amp; Allocations</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate('/hostel-admin/complaints')}
+            >
+              <ClipboardList className="h-4 w-4" aria-hidden="true" />
+              <span>Complaints &amp; Reports</span>
+            </Button>
+          </>
+        }
+      />
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card title="Total Hostels">
           <p className="text-2xl font-bold text-slate-900">{m.totalHostels ?? 0}</p>
         </Card>
@@ -79,7 +107,7 @@ export function HostelAdminDashboardPage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Card
           title="Bed Occupancy by Hostel"
-          subtitle="Occupied vs. available beds"
+          subtitle="Comparison of occupied vs. available beds across hostels"
           className="lg:col-span-2"
         >
           {chartData.length === 0 ? (
@@ -92,9 +120,10 @@ export function HostelAdminDashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                  <XAxis dataKey="displayName" tick={{ fontSize: 12 }} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
                   <Tooltip />
+                  <Legend />
                   <Bar dataKey="occupied" name="Occupied Beds" fill="#4f46e5" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="available" name="Available Beds" fill="#10b981" radius={[4, 4, 0, 0]} />
                 </BarChart>

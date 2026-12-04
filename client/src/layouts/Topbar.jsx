@@ -15,6 +15,7 @@ export function Topbar({ onOpenMenu }) {
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
 
   const loadNotifications = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -23,7 +24,7 @@ export function Topbar({ onOpenMenu }) {
       setNotifications(data.items || []);
       setUnreadCount(data.unreadCount || 0);
     } catch {
-      // Keep topbar resilient if a background poll fails
+      // Keep topbar resilient if a background request fails
     }
   }, [isAuthenticated]);
 
@@ -37,6 +38,21 @@ export function Topbar({ onOpenMenu }) {
       await loadNotifications();
     } catch (err) {
       notify(err.response?.data?.message || 'Could not mark notification read.', 'error');
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    const unreadItems = notifications.filter((n) => !n.isRead);
+    if (!unreadItems.length) return;
+    setMarkingAll(true);
+    try {
+      await Promise.all(unreadItems.map((n) => notificationService.markRead(n._id)));
+      await loadNotifications();
+      notify('All notifications marked as read.', 'success');
+    } catch (err) {
+      notify(err.response?.data?.message || 'Could not update notifications.', 'error');
+    } finally {
+      setMarkingAll(false);
     }
   };
 
@@ -101,6 +117,21 @@ export function Topbar({ onOpenMenu }) {
         title="My Notifications"
         maxWidth="max-w-lg"
       >
+        {unreadCount > 0 && (
+          <div className="mb-3 flex justify-end">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={markingAll}
+              onClick={handleMarkAllRead}
+            >
+              <CheckCheck className="h-4 w-4" aria-hidden="true" />
+              <span>Mark all read ({unreadCount})</span>
+            </Button>
+          </div>
+        )}
+
         {notifications.length === 0 ? (
           <p className="py-6 text-center text-sm text-slate-500">
             No notifications in your inbox yet.

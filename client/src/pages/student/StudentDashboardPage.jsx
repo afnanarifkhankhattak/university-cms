@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { BedDouble, GraduationCap, Receipt } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { FormField } from '../../components/ui/FormField';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { Button } from '../../components/ui/Button';
 import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
@@ -21,6 +25,7 @@ const profileSchema = z.object({
 });
 
 export function StudentDashboardPage() {
+  const navigate = useNavigate();
   const { notify } = useToast();
   const [profile, setProfile] = useState(null);
   const [overview, setOverview] = useState(null);
@@ -31,7 +36,7 @@ export function StudentDashboardPage() {
     register,
     handleSubmit,
     reset,
-    formState: { isSubmitting },
+    formState: { errors, isSubmitting },
   } = useForm({
     resolver: zodResolver(profileSchema),
   });
@@ -76,7 +81,7 @@ export function StudentDashboardPage() {
         },
       });
       setProfile(updated);
-      notify('Permitted contact details saved to MongoDB Atlas.', 'success');
+      notify('Permitted contact details saved.', 'success');
     } catch (err) {
       notify(err.response?.data?.message || 'Failed to update profile.', 'error');
     }
@@ -87,12 +92,42 @@ export function StudentDashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">Student Dashboard</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Personal academic enrollment, published results, and PKR fee summary.
-        </p>
-      </div>
+      <PageHeader
+        title="Student Dashboard"
+        subtitle="Personal academic enrollment, published results, and PKR fee summary."
+        breadcrumbs={['Student Portal', 'My Dashboard']}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate('/student/academics')}
+            >
+              <GraduationCap className="h-4 w-4" aria-hidden="true" />
+              <span>Courses &amp; Results</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate('/student/academics')}
+            >
+              <Receipt className="h-4 w-4" aria-hidden="true" />
+              <span>Fee Vouchers</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate('/student/hostel')}
+            >
+              <BedDouble className="h-4 w-4" aria-hidden="true" />
+              <span>Hostel Portal</span>
+            </Button>
+          </>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card title="Registration & Status">
@@ -134,53 +169,77 @@ export function StudentDashboardPage() {
         subtitle="Only self-editable contact fields are permitted for students."
       >
         <form onSubmit={handleSubmit(onSubmit)} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Phone Number</label>
+          <FormField
+            id="student-phone"
+            label="Phone Number"
+            error={errors.phone?.message}
+          >
             <input
+              id="student-phone"
               type="text"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              placeholder="+92-300-1234567"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               {...register('phone')}
             />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Current Address</label>
+          </FormField>
+
+          <FormField
+            id="student-address"
+            label="Current Address"
+            error={errors.address?.message}
+          >
             <input
+              id="student-address"
               type="text"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              placeholder="City, Street / Hostel"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               {...register('address')}
             />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Emergency Contact Name
-            </label>
+          </FormField>
+
+          <FormField
+            id="emergency-name"
+            label="Emergency Contact Name"
+            error={errors.emergencyName?.message}
+          >
             <input
+              id="emergency-name"
               type="text"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              placeholder="Guardian full name"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               {...register('emergencyName')}
             />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Emergency Contact Phone
-            </label>
+          </FormField>
+
+          <FormField
+            id="emergency-phone"
+            label="Emergency Contact Phone"
+            error={errors.emergencyPhone?.message}
+          >
             <input
+              id="emergency-phone"
               type="text"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              placeholder="+92-300-0000000"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               {...register('emergencyPhone')}
             />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold text-slate-700">
-              Emergency Relation
-            </label>
+          </FormField>
+
+          <FormField
+            id="emergency-relation"
+            label="Emergency Relation"
+            error={errors.emergencyRelation?.message}
+            className="sm:col-span-2"
+          >
             <input
+              id="emergency-relation"
               type="text"
               placeholder="e.g., Father, Guardian"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               {...register('emergencyRelation')}
             />
-          </div>
+          </FormField>
+
           <div className="sm:col-span-2">
             <Button type="submit" loading={isSubmitting}>
               Save Profile Changes

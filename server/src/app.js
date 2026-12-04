@@ -10,14 +10,18 @@ import apiRoutes from './routes/index.js';
 
 const app = express();
 
+// Trust Render's reverse proxy so rate limiting tracks real client IPs
+app.set('trust proxy', 1);
+
 app.use(helmet());
 app.use(cors(corsOptions));
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 300,
+  max: 2000,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.method === 'OPTIONS',
   message: {
     success: false,
     message: 'Too many requests from this IP. Please try again later.',

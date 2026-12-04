@@ -62,18 +62,18 @@ export function HostelOperationsPage() {
       setAllocations(allocList);
       setTransfers(trList);
 
-      if (hList.length && !roomForm.hostelId) {
-        setRoomForm((prev) => ({ ...prev, hostelId: hList[0]._id }));
+      if (hList.length) {
+        setRoomForm((prev) => (prev.hostelId ? prev : { ...prev, hostelId: hList[0]._id }));
       }
-      if (rList.length && !allocForm.roomId) {
-        setAllocForm((prev) => ({ ...prev, roomId: rList[0]._id }));
+      if (rList.length) {
+        setAllocForm((prev) => (prev.roomId ? prev : { ...prev, roomId: rList[0]._id }));
       }
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to load hostel operations.');
     } finally {
       setLoading(false);
     }
-  }, [roomSearch, roomTypeFilter, roomForm.hostelId, allocForm.roomId]);
+  }, [roomSearch, roomTypeFilter]);
 
   useEffect(() => {
     loadAll();
@@ -274,7 +274,7 @@ export function HostelOperationsPage() {
             <input
               type="text"
               required
-              placeholder="Student Mongo ID"
+              placeholder="Student Roll / Reg. No. (e.g., 4789-FOC/BSSE/F23)"
               value={allocForm.studentId}
               onChange={(e) => setAllocForm({ ...allocForm, studentId: e.target.value })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"

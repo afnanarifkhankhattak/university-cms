@@ -14,8 +14,33 @@ const ensureObjectId = (id, label = 'ID') => {
   }
 };
 
+const resolveStudentRecord = async (studentIdentifier, session) => {
+  const cleaned = String(studentIdentifier || '').trim();
+  if (!cleaned) {
+    throw new ApiError(400, 'Student roll/registration number is required.', 'STUDENT_REQUIRED');
+  }
+
+  if (mongoose.Types.ObjectId.isValid(cleaned) && /^[a-f\d]{24}$/i.test(cleaned)) {
+    const byId = await Student.findById(cleaned).session(session);
+    if (byId) return byId;
+  }
+
+  const byRegNo = await Student.findOne({
+    registrationNumber: cleaned.toUpperCase(),
+  }).session(session);
+
+  if (!byRegNo) {
+    throw new ApiError(
+      404,
+      `No student found with roll/registration number "${cleaned.toUpperCase()}".`,
+      'STUDENT_NOT_FOUND'
+    );
+  }
+
+  return byRegNo;
+};
+
 export const allocateRoomTransactional = async (adminUserId, payload) => {
-  ensureObjectId(payload.studentId, 'student');
   ensureObjectId(payload.roomId, 'room');
   if (payload.applicationId) {
     ensureObjectId(payload.applicationId, 'application');
@@ -26,10 +51,7 @@ export const allocateRoomTransactional = async (adminUserId, payload) => {
     let createdAllocation;
 
     await session.withTransaction(async () => {
-      const student = await Student.findById(payload.studentId).session(session);
-      if (!student) {
-        throw new ApiError(404, 'Student record not found.', 'STUDENT_NOT_FOUND');
-      }
+      const student = await resolveStudentRecord(payload.studentId, session);
 
       const existingActive = await RoomAllocation.findOne({
         studentId: student._id,
@@ -71,7 +93,6 @@ export const allocateRoomTransactional = async (adminUserId, payload) => {
         );
       }
 
-      // Atomic conditional increment preventing capacity race conditions
       const updatedRoom = await Room.findOneAndUpdate(
         {
           _id: room._id,
@@ -83,72 +104,42 @@ export const allocateRoomTransactional = async (adminUserId, payload) => {
       );
 
       if (!updatedRoom) {
-        throw new ApiError(409, 'Room has reached full bed capacity.', 'ROOM_FULL');
-      }
-
-      if (updatedRoom.occupiedBeds >= updatedRoom.capacity) {
-        updatedRoom.status = 'FULL';
-        await updatedRoom.save({ session });
+        throw new ApiError(409, 'Room is already at full capacity.', 'ROOM_FULL');
       }
 
       const semesterId = await resolveActiveSemesterId(payload.semesterId);
-
-      let linkedApplication = null;
-      if (payload.applicationId) {
-        linkedApplication = await HostelApplication.findById(payload.applicationId).session(session);
-        if (!linkedApplication) {
-          throw new ApiError(404, 'Linked hostel application not found.', 'APPLICATION_NOT_FOUND');
-        }
-        if (linkedApplication.status === 'REJECTED' || linkedApplication.status === 'CANCELLED') {
-          throw new ApiError(
-            400,
-            `Cannot allocate against a ${linkedApplication.status} application.`,
-            'INVALID_APPLICATION_STATE'
-          );
-        }
-        linkedApplication.status = 'ALLOCATED';
-        await linkedApplication.save({ session });
-      } else {
-        const approvedApp = await HostelApplication.findOne({
-          studentId: student._id,
-          semesterId,
-          status: 'APPROVED',
-        }).session(session);
-        if (approvedApp) {
-          approvedApp.status = 'ALLOCATED';
-          await approvedApp.save({ session });
-          linkedApplication = approvedApp;
-        }
-      }
 
       const [allocation] = await RoomAllocation.create(
         [
           {
             studentId: student._id,
-            hostelId: updatedRoom.hostelId,
-            roomId: updatedRoom._id,
-            bedNumber: payload.bedNumber,
-            applicationId: linkedApplication?._id || null,
+            roomId: room._id,
             semesterId,
+            applicationId: payload.applicationId || null,
+            bedNumber: payload.bedNumber,
             status: 'ACTIVE',
             allocatedBy: adminUserId,
-            allocatedAt: new Date(),
           },
         ],
         { session }
       );
 
+      if (payload.applicationId) {
+        await HostelApplication.findByIdAndUpdate(
+          payload.applicationId,
+          { status: 'ALLOCATED', reviewedBy: adminUserId, reviewedAt: new Date() },
+          { session }
+        );
+      }
+
       if (student.userId) {
         await Notification.create(
           [
             {
-              recipientUserId: student.userId,
-              senderUserId: adminUserId,
-              module: 'HOSTEL',
+              userId: student.userId,
               title: 'Hostel Room Allocated',
-              message: `You have been allocated Room ${updatedRoom.roomNumber}, Bed #${payload.bedNumber}.`,
-              relatedEntityType: 'RoomAllocation',
-              relatedEntityId: allocation._id,
+              message: `You have been allocated Bed #${payload.bedNumber} in Room ${room.roomNumber}.`,
+              type: 'HOSTEL',
             },
           ],
           { session }
@@ -158,24 +149,58 @@ export const allocateRoomTransactional = async (adminUserId, payload) => {
       createdAllocation = allocation;
     });
 
-    return RoomAllocation.findById(createdAllocation._id)
-      .populate({
-        path: 'studentId',
-        select: 'registrationNumber gender userId',
-        populate: { path: 'userId', select: 'fullName email' },
-      })
-      .populate('hostelId', 'code name')
-      .populate('roomId', 'roomNumber roomType capacity occupiedBeds')
-      .lean();
-  } catch (err) {
-    if (err.code === 11000) {
-      throw new ApiError(
-        409,
-        'Duplicate active allocation or bed conflict detected.',
-        'ALLOCATION_CONFLICT'
+    return createdAllocation;
+  } finally {
+    await session.endSession();
+  }
+};
+
+export const cancelAllocationTransactional = async (adminUserId, allocationId, { endReason } = {}) => {
+  ensureObjectId(allocationId, 'allocation');
+
+  const session = await mongoose.startSession();
+  try {
+    let updatedAllocation;
+
+    await session.withTransaction(async () => {
+      const allocation = await RoomAllocation.findById(allocationId).session(session);
+      if (!allocation) {
+        throw new ApiError(404, 'Allocation not found.', 'ALLOCATION_NOT_FOUND');
+      }
+      if (allocation.status !== 'ACTIVE') {
+        throw new ApiError(400, 'Only active allocations can be cancelled.', 'ALLOCATION_NOT_ACTIVE');
+      }
+
+      allocation.status = 'CANCELLED';
+      allocation.endedAt = new Date();
+      allocation.endReason = endReason || 'Allocation cancelled by hostel administrator';
+      await allocation.save({ session });
+
+      await Room.findOneAndUpdate(
+        { _id: allocation.roomId, occupiedBeds: { $gt: 0 } },
+        { $inc: { occupiedBeds: -1 } },
+        { session }
       );
-    }
-    throw err;
+
+      const student = await Student.findById(allocation.studentId).lean().session(session);
+      if (student?.userId) {
+        await Notification.create(
+          [
+            {
+              userId: student.userId,
+              title: 'Hostel Allocation Cancelled',
+              message: `Your allocation for Bed #${allocation.bedNumber} has been cancelled.`,
+              type: 'HOSTEL',
+            },
+          ],
+          { session }
+        );
+      }
+
+      updatedAllocation = allocation;
+    });
+
+    return updatedAllocation;
   } finally {
     await session.endSession();
   }
@@ -188,284 +213,234 @@ export const listAllocations = async ({ status = '' } = {}) => {
   return RoomAllocation.find(filter)
     .populate({
       path: 'studentId',
-      select: 'registrationNumber gender userId',
+      select: 'registrationNumber userId',
       populate: { path: 'userId', select: 'fullName email' },
     })
-    .populate('hostelId', 'code name')
-    .populate('roomId', 'roomNumber roomType capacity occupiedBeds')
+    .populate({
+      path: 'roomId',
+      select: 'roomNumber roomType capacity occupiedBeds hostelId',
+      populate: { path: 'hostelId', select: 'code name' },
+    })
+    .populate('semesterId', 'name code')
     .sort({ createdAt: -1 })
     .lean();
 };
 
 export const getMyAllocations = async (studentId) => {
-  if (!studentId) return { active: null, history: [] };
-  const all = await RoomAllocation.find({ studentId })
-    .populate('hostelId', 'code name location wardenName')
-    .populate('roomId', 'roomNumber floor roomType capacity occupiedBeds')
+  if (!studentId) return [];
+  ensureObjectId(studentId, 'student');
+
+  return RoomAllocation.find({ studentId })
+    .populate({
+      path: 'roomId',
+      select: 'roomNumber roomType floor capacity occupiedBeds hostelId',
+      populate: { path: 'hostelId', select: 'code name location' },
+    })
+    .populate('semesterId', 'name code')
     .sort({ createdAt: -1 })
     .lean();
-
-  const active = all.find((a) => a.status === 'ACTIVE') || null;
-  return { active, history: all };
-};
-
-export const cancelAllocationTransactional = async (allocationId, adminUserId, { endReason }) => {
-  ensureObjectId(allocationId, 'allocation');
-  const session = await mongoose.startSession();
-  try {
-    let resultDoc;
-    await session.withTransaction(async () => {
-      const allocation = await RoomAllocation.findById(allocationId).session(session);
-      if (!allocation) throw new ApiError(404, 'Allocation not found.', 'NOT_FOUND');
-      if (allocation.status !== 'ACTIVE') {
-        throw new ApiError(400, 'Only ACTIVE allocations can be cancelled.', 'INVALID_STATE');
-      }
-
-      allocation.status = 'CANCELLED';
-      allocation.endedAt = new Date();
-      allocation.endReason = endReason || 'Cancelled by administrator';
-      await allocation.save({ session });
-
-      const room = await Room.findOneAndUpdate(
-        { _id: allocation.roomId, occupiedBeds: { $gt: 0 } },
-        { $inc: { occupiedBeds: -1 } },
-        { new: true, session }
-      );
-
-      if (room && room.status !== 'MAINTENANCE' && room.occupiedBeds < room.capacity) {
-        room.status = 'AVAILABLE';
-        await room.save({ session });
-      }
-
-      const student = await Student.findById(allocation.studentId).session(session);
-      if (student?.userId) {
-        await Notification.create(
-          [
-            {
-              recipientUserId: student.userId,
-              senderUserId: adminUserId,
-              module: 'HOSTEL',
-              title: 'Room Allocation Cancelled',
-              message: `Your room allocation was cancelled. Reason: ${allocation.endReason}`,
-              relatedEntityType: 'RoomAllocation',
-              relatedEntityId: allocation._id,
-            },
-          ],
-          { session }
-        );
-      }
-
-      resultDoc = allocation;
-    });
-
-    return resultDoc.toObject();
-  } finally {
-    await session.endSession();
-  }
 };
 
 export const submitTransferRequest = async (studentId, payload) => {
-  if (!studentId) throw new ApiError(404, 'Student profile not found.', 'STUDENT_PROFILE_MISSING');
+  if (!studentId) {
+    throw new ApiError(400, 'Student profile not found for current user.', 'STUDENT_PROFILE_MISSING');
+  }
+  ensureObjectId(studentId, 'student');
 
   const activeAlloc = await RoomAllocation.findOne({ studentId, status: 'ACTIVE' }).lean();
   if (!activeAlloc) {
     throw new ApiError(
       400,
-      'You need an active room allocation before submitting a room transfer request.',
+      'You must have an active room allocation before requesting a room transfer.',
       'NO_ACTIVE_ALLOCATION'
     );
   }
 
-  if (payload.requestedHostelId) ensureObjectId(payload.requestedHostelId, 'hostel');
-  if (payload.requestedRoomId) ensureObjectId(payload.requestedRoomId, 'room');
-
-  try {
-    const reqDoc = await RoomTransferRequest.create({
-      studentId,
-      currentAllocationId: activeAlloc._id,
-      currentRoomId: activeAlloc.roomId,
-      requestedHostelId: payload.requestedHostelId || null,
-      requestedRoomId: payload.requestedRoomId || null,
-      reason: payload.reason,
-      status: 'PENDING',
-    });
-
-    return RoomTransferRequest.findById(reqDoc._id)
-      .populate('currentRoomId', 'roomNumber')
-      .populate('requestedRoomId', 'roomNumber')
-      .lean();
-  } catch (err) {
-    if (err.code === 11000) {
-      throw new ApiError(
-        409,
-        'You already have a pending room transfer request.',
-        'DUPLICATE_PENDING_TRANSFER'
-      );
-    }
-    throw err;
+  const pendingExists = await RoomTransferRequest.findOne({
+    studentId,
+    status: 'PENDING',
+  }).lean();
+  if (pendingExists) {
+    throw new ApiError(
+      409,
+      'You already have a pending room transfer request.',
+      'DUPLICATE_PENDING_TRANSFER'
+    );
   }
+
+  if (payload.requestedHostelId) ensureObjectId(payload.requestedHostelId, 'requested hostel');
+  if (payload.requestedRoomId) ensureObjectId(payload.requestedRoomId, 'requested room');
+
+  return RoomTransferRequest.create({
+    studentId,
+    currentAllocationId: activeAlloc._id,
+    currentRoomId: activeAlloc.roomId,
+    requestedHostelId: payload.requestedHostelId || null,
+    requestedRoomId: payload.requestedRoomId || null,
+    reason: payload.reason,
+    status: 'PENDING',
+  });
 };
 
 export const listMyTransferRequests = async (studentId) => {
   if (!studentId) return [];
+  ensureObjectId(studentId, 'student');
+
   return RoomTransferRequest.find({ studentId })
-    .populate('currentRoomId', 'roomNumber')
-    .populate('requestedRoomId', 'roomNumber')
+    .populate('currentRoomId', 'roomNumber roomType')
+    .populate('requestedHostelId', 'code name')
+    .populate('requestedRoomId', 'roomNumber roomType')
     .sort({ createdAt: -1 })
     .lean();
 };
 
-export const listAllTransferRequests = async () => {
-  return RoomTransferRequest.find()
+export const listAllTransferRequests = async ({ status = '' } = {}) => {
+  const filter = {};
+  if (status) filter.status = status;
+
+  return RoomTransferRequest.find(filter)
     .populate({
       path: 'studentId',
       select: 'registrationNumber userId',
       populate: { path: 'userId', select: 'fullName email' },
     })
-    .populate('currentRoomId', 'roomNumber capacity occupiedBeds')
-    .populate('requestedRoomId', 'roomNumber capacity occupiedBeds')
+    .populate('currentRoomId', 'roomNumber roomType')
+    .populate('requestedHostelId', 'code name')
+    .populate('requestedRoomId', 'roomNumber roomType')
     .sort({ createdAt: -1 })
     .lean();
 };
 
-export const reviewTransferRequestTransactional = async (
-  transferId,
-  adminUserId,
-  { decision, targetRoomId, targetBedNumber, decisionRemarks }
-) => {
-  ensureObjectId(transferId, 'transfer request');
+export const reviewTransferRequestTransactional = async (adminUserId, requestId, payload) => {
+  ensureObjectId(requestId, 'transfer request');
+
   const session = await mongoose.startSession();
   try {
-    let resultDoc;
+    let resultRequest;
+
     await session.withTransaction(async () => {
-      const transfer = await RoomTransferRequest.findById(transferId).session(session);
-      if (!transfer) throw new ApiError(404, 'Transfer request not found.', 'NOT_FOUND');
-      if (transfer.status !== 'PENDING') {
-        throw new ApiError(400, 'Transfer request has already been processed.', 'ALREADY_PROCESSED');
+      const transferReq = await RoomTransferRequest.findById(requestId).session(session);
+      if (!transferReq) {
+        throw new ApiError(404, 'Transfer request not found.', 'TRANSFER_NOT_FOUND');
+      }
+      if (transferReq.status !== 'PENDING') {
+        throw new ApiError(400, 'Transfer request has already been reviewed.', 'TRANSFER_ALREADY_REVIEWED');
       }
 
-      const student = await Student.findById(transfer.studentId).session(session);
-
-      if (decision === 'REJECTED') {
-        transfer.status = 'REJECTED';
-        transfer.reviewedBy = adminUserId;
-        transfer.reviewedAt = new Date();
-        transfer.decisionRemarks = decisionRemarks || '';
-        await transfer.save({ session });
-
-        if (student?.userId) {
-          await Notification.create(
-            [
-              {
-                recipientUserId: student.userId,
-                senderUserId: adminUserId,
-                module: 'HOSTEL',
-                title: 'Room Transfer Request Rejected',
-                message: `Your room transfer request was not approved. ${decisionRemarks ? `Remarks: ${decisionRemarks}` : ''}`,
-              },
-            ],
-            { session }
-          );
-        }
-        resultDoc = transfer;
+      if (payload.decision === 'REJECTED') {
+        transferReq.status = 'REJECTED';
+        transferReq.reviewedBy = adminUserId;
+        transferReq.reviewedAt = new Date();
+        transferReq.decisionRemarks = payload.decisionRemarks || '';
+        await transferReq.save({ session });
+        resultRequest = transferReq;
         return;
       }
 
-      // APPROVED: release current allocation & bed, assign new room & bed atomically
-      const destinationRoomId = targetRoomId || transfer.requestedRoomId;
-      if (!destinationRoomId || !targetBedNumber) {
+      const targetRoomId = payload.targetRoomId || transferReq.requestedRoomId;
+      if (!targetRoomId) {
+        throw new ApiError(400, 'Target room is required to approve transfer.', 'TARGET_ROOM_REQUIRED');
+      }
+      ensureObjectId(targetRoomId, 'target room');
+
+      const targetRoom = await Room.findById(targetRoomId).session(session);
+      if (!targetRoom) {
+        throw new ApiError(404, 'Target room not found.', 'ROOM_NOT_FOUND');
+      }
+      if (targetRoom.status === 'MAINTENANCE') {
+        throw new ApiError(400, 'Target room is under maintenance.', 'ROOM_MAINTENANCE');
+      }
+
+      const bedNumber = Number(payload.targetBedNumber || 1);
+      if (bedNumber > targetRoom.capacity) {
         throw new ApiError(
           400,
-          'Target room and bed number are required to approve a room transfer.',
-          'MISSING_TARGET_ROOM_BED'
+          `Bed #${bedNumber} exceeds target room capacity (${targetRoom.capacity}).`,
+          'INVALID_BED_NUMBER'
         );
       }
-      ensureObjectId(destinationRoomId, 'target room');
 
-      const oldAlloc = await RoomAllocation.findById(transfer.currentAllocationId).session(session);
-      if (!oldAlloc || oldAlloc.status !== 'ACTIVE') {
-        throw new ApiError(400, 'Current active room allocation not found.', 'NO_ACTIVE_ALLOCATION');
+      const oldAllocation = await RoomAllocation.findById(transferReq.currentAllocationId).session(session);
+      if (!oldAllocation || oldAllocation.status !== 'ACTIVE') {
+        throw new ApiError(400, 'Current active allocation is no longer active.', 'NO_ACTIVE_ALLOCATION');
       }
 
-      const destRoom = await Room.findOneAndUpdate(
+      const bedOccupied = await RoomAllocation.findOne({
+        roomId: targetRoom._id,
+        bedNumber,
+        status: 'ACTIVE',
+      }).session(session);
+      if (bedOccupied) {
+        throw new ApiError(
+          409,
+          `Bed #${bedNumber} in room ${targetRoom.roomNumber} is already occupied.`,
+          'BED_ALREADY_OCCUPIED'
+        );
+      }
+
+      const updatedTargetRoom = await Room.findOneAndUpdate(
         {
-          _id: destinationRoomId,
+          _id: targetRoom._id,
           status: { $ne: 'MAINTENANCE' },
           $expr: { $lt: ['$occupiedBeds', '$capacity'] },
         },
         { $inc: { occupiedBeds: 1 } },
         { new: true, session }
       );
-      if (!destRoom) {
-        throw new ApiError(409, 'Target room is full or unavailable.', 'TARGET_ROOM_FULL');
-      }
-      if (targetBedNumber > destRoom.capacity) {
-        throw new ApiError(400, 'Target bed number exceeds destination room capacity.', 'INVALID_BED');
-      }
-      if (destRoom.occupiedBeds >= destRoom.capacity) {
-        destRoom.status = 'FULL';
-        await destRoom.save({ session });
+      if (!updatedTargetRoom) {
+        throw new ApiError(409, 'Target room has no available beds.', 'ROOM_FULL');
       }
 
-      oldAlloc.status = 'TRANSFERRED';
-      oldAlloc.endedAt = new Date();
-      oldAlloc.endReason = 'Transferred to another room';
-      await oldAlloc.save({ session });
+      oldAllocation.status = 'TRANSFERRED';
+      oldAllocation.endedAt = new Date();
+      oldAllocation.endReason = `Transferred to Room ${targetRoom.roomNumber} Bed #${bedNumber}`;
+      await oldAllocation.save({ session });
 
-      const oldRoom = await Room.findOneAndUpdate(
-        { _id: oldAlloc.roomId, occupiedBeds: { $gt: 0 } },
+      await Room.findOneAndUpdate(
+        { _id: oldAllocation.roomId, occupiedBeds: { $gt: 0 } },
         { $inc: { occupiedBeds: -1 } },
-        { new: true, session }
+        { session }
       );
-      if (oldRoom && oldRoom.status !== 'MAINTENANCE' && oldRoom.occupiedBeds < oldRoom.capacity) {
-        oldRoom.status = 'AVAILABLE';
-        await oldRoom.save({ session });
-      }
 
-      const [newAlloc] = await RoomAllocation.create(
+      await RoomAllocation.create(
         [
           {
-            studentId: oldAlloc.studentId,
-            hostelId: destRoom.hostelId,
-            roomId: destRoom._id,
-            bedNumber: targetBedNumber,
-            applicationId: oldAlloc.applicationId,
-            semesterId: oldAlloc.semesterId,
+            studentId: transferReq.studentId,
+            roomId: targetRoom._id,
+            semesterId: oldAllocation.semesterId,
+            bedNumber,
             status: 'ACTIVE',
             allocatedBy: adminUserId,
-            allocatedAt: new Date(),
           },
         ],
         { session }
       );
 
-      transfer.status = 'APPROVED';
-      transfer.reviewedBy = adminUserId;
-      transfer.reviewedAt = new Date();
-      transfer.decisionRemarks = decisionRemarks || '';
-      await transfer.save({ session });
+      transferReq.status = 'APPROVED';
+      transferReq.reviewedBy = adminUserId;
+      transferReq.reviewedAt = new Date();
+      transferReq.decisionRemarks = payload.decisionRemarks || '';
+      await transferReq.save({ session });
 
+      const student = await Student.findById(transferReq.studentId).lean().session(session);
       if (student?.userId) {
         await Notification.create(
           [
             {
-              recipientUserId: student.userId,
-              senderUserId: adminUserId,
-              module: 'HOSTEL',
+              userId: student.userId,
               title: 'Room Transfer Approved',
-              message: `You have been transferred to Room ${destRoom.roomNumber}, Bed #${targetBedNumber}.`,
-              relatedEntityType: 'RoomAllocation',
-              relatedEntityId: newAlloc._id,
+              message: `Your room transfer to Room ${targetRoom.roomNumber}, Bed #${bedNumber} has been approved.`,
+              type: 'HOSTEL',
             },
           ],
           { session }
         );
       }
 
-      resultDoc = transfer;
+      resultRequest = transferReq;
     });
 
-    return resultDoc.toObject();
+    return resultRequest;
   } finally {
     await session.endSession();
   }
